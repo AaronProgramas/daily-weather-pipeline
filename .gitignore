@@ -100,4 +100,4 @@ logs/
 # Config files with secrets (keep templates)
 !.env.example
 !config/*.example.json
-!airflow_variables.json
+!config/*airflow_variables.jsonconfig/airflow_variables.json
