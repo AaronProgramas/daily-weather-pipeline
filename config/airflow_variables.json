@@ -1,0 +1,14 @@
+{
+  "SNOWFLAKE_ACCOUNT": "hu51880.sa-east-1.aws",
+  "SNOWFLAKE_USER": "AaronProgramas",
+  "SNOWFLAKE_PASSWORD": "Edepois?xnhem24",
+  "SNOWFLAKE_WAREHOUSE": "COMPUTE_WH",
+  "SNOWFLAKE_DATABASE": "WEATHER_DB",
+  "SNOWFLAKE_SCHEMA": "PUBLIC",
+  "SMTP_HOST": "smtp.gmail.com",
+  "SMTP_PORT": "587",
+  "SMTP_USER": "aaronsdatascience@gmail.com",
+  "SMTP_PASSWORD": "ngtv_ezmz_uiau_oxuj",
+  "SMTP_MAIL_FROM": "aaronsdatascience@gmail.com",
+  "MAIL_TO": "sudoaptinstallaaron@proton.me"
+}
