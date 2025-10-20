@@ -3,11 +3,18 @@ Email notification service for weather pipeline
 """
 import os
 import smtplib
-from email.message import EmailMessage
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+from email.mime.image import MIMEImage
 from datetime import datetime
 from typing import Dict, Optional
 import pandas as pd
-
+import matplotlib
+matplotlib.use('Agg')  # Backend sem interface gráfica
+import matplotlib.pyplot as plt
+import seaborn as sns
+from io import BytesIO
+sns.set_style('darkgrid')
 
 class EmailService:
     """Handles email notifications"""
@@ -19,7 +26,9 @@ class EmailService:
         self.smtp_user = os.getenv('SMTP_USER')
         self.smtp_password = os.getenv('SMTP_PASSWORD')
         self.mail_from = os.getenv('SMTP_MAIL_FROM', self.smtp_user)
-        self.mail_to = os.getenv('MAIL_TO')
+        # Support multiple recipients separated by comma
+        mail_to = os.getenv('MAIL_TO', '')
+        self.mail_to = [email.strip() for email in mail_to.split(',') if email.strip()]
     
     def send_weather_summary(
         self, 
@@ -28,7 +37,7 @@ class EmailService:
         rows_inserted: int
     ) -> None:
         """
-        Send weather summary email
+        Send weather summary email with charts
         
         Args:
             exec_date: Execution date (YYYY-MM-DD)
@@ -41,8 +50,11 @@ class EmailService:
         # Calculate summary statistics
         summary = self._calculate_summary(df)
         
-        # Create email
-        msg = self._create_email_message(exec_date, summary, rows_inserted)
+        # Create charts
+        chart_precip, chart_temp = self._create_weather_charts(df)
+        
+        # Create email with charts
+        msg = self._create_email_message(exec_date, summary, rows_inserted, chart_precip, chart_temp)
         
         # Send email
         self._send_email(msg)
@@ -59,20 +71,138 @@ class EmailService:
             'total_records': len(df)
         }
     
+    def _create_weather_charts(self, df: pd.DataFrame) -> tuple:
+        """Create precipitation and temperature charts"""
+        try:
+            charts = {}
+            
+            print("📊 Iniciando criação de gráficos...")
+            print(f"DataFrame shape: {df.shape}")
+            print(f"Colunas: {df.columns.tolist()}")
+            
+            # Preparar dados
+            i = datetime.now()
+            # Garantir que timestamp é datetime
+            if not pd.api.types.is_datetime64_any_dtype(df['timestamp']):
+                df['timestamp'] = pd.to_datetime(df['timestamp'])
+            
+            # Filtrar dados do dia
+            today_start = f"{i.year}-{i.month:02d}-{i.day:02d} 00:00:00"
+            diario = df[df['timestamp'] >= today_start].copy()
+            
+            print(f"Registros do dia: {len(diario)}")
+            
+            if len(diario) == 0:
+                print("⚠️ Nenhum dado encontrado para hoje")
+                return None, None
+            
+            # Agregar por hora
+            diario_horario = diario.set_index('timestamp').resample('H').agg({
+                'precipitation_mm': 'sum',
+                'temperature_c': 'mean'
+            }).reset_index()
+            diario_horario['hora'] = diario_horario['timestamp'].dt.hour
+            
+            print(f"Dados agregados por hora: {len(diario_horario)} registros")
+            
+            # Gráfico de Precipitação
+            total_precip = diario_horario['precipitation_mm'].sum()
+            print(f"Precipitação total: {total_precip}mm")
+            
+            if total_precip > 0:
+                print("📊 Criando gráfico de precipitação...")
+                fig_precip = plt.figure(figsize=(10, 5))
+                ax = sns.barplot(
+                    data=diario_horario,
+                    x='hora',
+                    y='precipitation_mm',
+                    color='#3AC9BA'
+                )
+                ax.set_xticks(range(24))
+                ax.set_xticklabels([f'{h:02d}h' for h in range(24)])
+                plt.title('Precipitation by Hour', fontsize=14, fontweight='bold')
+                plt.xlabel('Hour')
+                plt.ylabel('Precipitation (mm)')
+                plt.tight_layout()
+                
+                # Salvar em bytes
+                buf_precip = BytesIO()
+                plt.savefig(buf_precip, format='png', dpi=100, bbox_inches='tight')
+                buf_precip.seek(0)
+                plt.close(fig_precip)
+                charts['precipitation'] = buf_precip
+                print("✓ Gráfico de precipitação criado")
+            else:
+                print("ℹ️ Sem precipitação - gráfico não será gerado")
+                charts['precipitation'] = None
+            
+            # Gráfico de Temperatura
+            print("📊 Criando gráfico de temperatura...")
+            fig_temp = plt.figure(figsize=(10, 5))
+            ax2 = sns.lineplot(
+                data=diario_horario,
+                x='hora',
+                y='temperature_c',
+                color='#FF6B6B',
+                linewidth=2.5,
+                marker='h'
+            )
+            ax2.set_xticks(range(24))
+            ax2.set_xticklabels([f'{h:02d}h' for h in range(24)])
+            plt.title('Temperature by Hour', fontsize=14, fontweight='bold')
+            plt.xlabel('Hour')
+            plt.ylabel('Temperature (°C)')
+            plt.grid(True, alpha=0.3)
+            plt.tight_layout()
+            
+            # Salvar em bytes
+            buf_temp = BytesIO()
+            plt.savefig(buf_temp, format='png', dpi=100, bbox_inches='tight')
+            buf_temp.seek(0)
+            plt.close(fig_temp)
+            charts['temperature'] = buf_temp
+            print("✓ Gráfico de temperatura criado")
+            
+            return charts.get('precipitation'), charts.get('temperature')
+            
+        except Exception as e:
+            print(f"❌ Erro ao criar gráficos: {e}")
+            import traceback
+            traceback.print_exc()
+            return None, None
+    
     def _create_email_message(
         self, 
         exec_date: str, 
         summary: Dict, 
-        rows_inserted: int
-    ) -> EmailMessage:
-        """Create formatted email message"""
-        msg = EmailMessage()
+        rows_inserted: int,
+        chart_precip: Optional[BytesIO] = None,
+        chart_temp: Optional[BytesIO] = None
+    ):
+        """Create formatted email message with charts"""
+        msg = MIMEMultipart('related')
         msg['Subject'] = f'✓ Taquara Weather Data - {exec_date}'
         msg['From'] = self.mail_from
-        msg['To'] = self.mail_to
+        msg['To'] = ', '.join(self.mail_to)  # Join list with comma
         
         # Weather emoji based on conditions
         weather_emoji = self._get_weather_emoji(summary)
+        
+        # Build chart HTML
+        charts_html = ""
+        if chart_precip:
+            charts_html += """
+            <div style="margin: 20px 0;">
+                <img src="cid:chart_precipitation" style="max-width: 100%; height: auto; border-radius: 8px;">
+            </div>
+            """
+        
+        if chart_temp:
+            charts_html += """
+            <div style="margin: 20px 0;">
+                <img src="cid:chart_temperature" style="max-width: 100%; height: auto; border-radius: 8px;">
+            </div>
+            """
         
         body = f"""
         <html>
@@ -92,7 +222,13 @@ class EmailService:
         <body>
             <div class="header">
                 <h1>{weather_emoji} Taquara Weather Report</h1>
-                <p>Daily Weather Data Pipeline</p>
+                <p>Daily Weather Data Pipeline by Aaron Programas</p>
+                <p>
+                    <a href="https://github.com/AaronProgramas" target="_blank" rel="noopener noreferrer"
+                       style="color: #ffffff; text-decoration: underline;">
+                        GitHub - AaronProgramas
+                    </a>
+                </p>
             </div>
             
             <div class="content">
@@ -109,9 +245,11 @@ class EmailService:
                 </div>
                 
                 <div class="forecast">
-                    <h3>🔮 Today's Forecast Summary</h3>
+                    <h3>Today's Forecast Summary</h3>
                     <p>{self._generate_forecast_text(summary)}</p>
                 </div>
+                
+                {charts_html}
                 
                 <div class="footer">
                     <p>Generated by Airflow Weather Pipeline</p>
@@ -122,7 +260,20 @@ class EmailService:
         </html>
         """
         
-        msg.set_content(body, subtype='html')
+        msg_body = MIMEText(body, 'html')
+        msg.attach(msg_body)
+        
+        # Attach charts
+        if chart_precip:
+            img_precip = MIMEImage(chart_precip.read())
+            img_precip.add_header('Content-ID', '<chart_precipitation>')
+            msg.attach(img_precip)
+        
+        if chart_temp:
+            img_temp = MIMEImage(chart_temp.read())
+            img_temp.add_header('Content-ID', '<chart_temperature>')
+            msg.attach(img_temp)
+        
         return msg
     
     def _get_weather_emoji(self, summary: Dict) -> str:
@@ -164,7 +315,7 @@ class EmailService:
         
         return " ".join(texts)
     
-    def _send_email(self, msg: EmailMessage) -> None:
+    def _send_email(self, msg) -> None:
         """Send email via SMTP"""
         try:
             with smtplib.SMTP(self.smtp_host, self.smtp_port) as server:
@@ -172,17 +323,17 @@ class EmailService:
                 server.login(self.smtp_user, self.smtp_password)
                 server.send_message(msg)
             
-            print(f"✓ Email sent successfully to {self.mail_to}")
+            print(f"✓ Email sent successfully to {', '.join(self.mail_to)}")
         except Exception as e:
             print(f"✗ Failed to send email: {e}")
             raise
     
     def send_error_notification(self, error_message: str, exec_date: str) -> None:
         """Send error notification email"""
-        msg = EmailMessage()
+        msg = MIMEMultipart('related')
         msg['Subject'] = f'⚠️ Weather Pipeline Failed - {exec_date}'
         msg['From'] = self.mail_from
-        msg['To'] = self.mail_to
+        msg['To'] = ', '.join(self.mail_to)
         
         body = f"""
         <html>
@@ -199,7 +350,8 @@ class EmailService:
         </html>
         """
         
-        msg.set_content(body, subtype='html')
+        msg_body = MIMEText(body, 'html')
+        msg.attach(msg_body)
         self._send_email(msg)
 
 

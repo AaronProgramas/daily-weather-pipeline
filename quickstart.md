@@ -6,7 +6,7 @@ Get your Taquara Weather Pipeline up and running in 10 minutes!
 
 ```bash
 # 1. Clone and enter directory
-cd ANDINAAIRFLOW
+cd AARONAIRFLOW
 
 # 2. Make setup script executable
 chmod +x setup.sh
@@ -24,7 +24,7 @@ source venv/bin/activate
 airflow webserver -p 8080
 
 # Terminal 2 (new terminal)
-cd ANDINAAIRFLOW
+cd AARONAIRFLOW
 source venv/bin/activate
 airflow scheduler
 ```

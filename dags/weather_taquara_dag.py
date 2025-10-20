@@ -8,8 +8,10 @@ from pathlib import Path
 from airflow import DAG
 from airflow.providers.standard.operators.python import PythonOperator
 from airflow.utils.task_group import TaskGroup
+
 from dotenv import load_dotenv
 
+# Load environment variables
 load_dotenv()
 
 # Project paths - use environment variable or fallback to hardcoded path
@@ -17,13 +19,11 @@ import os
 BASE_DIR = Path(os.getenv('AIRFLOW_HOME', '/home/trapson/Desktop/Programas/Dados/AndinaAirflow'))
 DATA_DIR = BASE_DIR / "data"
 
-# Default args
+# Default arguments for all tasks
 default_args = {
     "owner": "airflow",
     "depends_on_past": False,
-    "email_on_failure": True,
-    "email_on_retry": False,
-    "retries": 2,
+    "retries": 1,
     "retry_delay": timedelta(minutes=5),
 }
 
@@ -41,7 +41,7 @@ def fetch_weather_data(**context):
     url = (
         f"https://api.open-meteo.com/v1/forecast?"
         f"latitude={LAT}&longitude={LON}"
-        f"&hourly=temperature_2m,relative_humidity_2m,precipitation"
+        f"&hourly=temperature_2m,relative_humidity_2m,precipitation,wind_speed_10m"
         f"&timezone=America/Sao_Paulo"
         f"&forecast_days=1"
     )
@@ -57,6 +57,7 @@ def fetch_weather_data(**context):
         'temperature_c': hourly['temperature_2m'],
         'humidity_pct': hourly['relative_humidity_2m'],
         'precipitation_mm': hourly['precipitation'],
+        'wind_speed_kmh': hourly['wind_speed_10m'],
         'location': 'Taquara RJ'
     })
     
@@ -106,16 +107,28 @@ def load_to_snowflake(**context):
             TEMPERATURE_C DOUBLE,
             HUMIDITY_PCT DOUBLE,
             PRECIPITATION_MM DOUBLE,
+            WIND_SPEED_KMH DOUBLE,
             LOCATION STRING,
             LOADED_AT TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP()
         )
     """)
     
-    # Insert data
+    # Insert data using MERGE to avoid duplicates
     insert_query = """
-        INSERT INTO TAQUARA_HOURLY 
-        (TIMESTAMP, TEMPERATURE_C, HUMIDITY_PCT, PRECIPITATION_MM, LOCATION)
-        VALUES (%s, %s, %s, %s, %s)
+    MERGE INTO TAQUARA_HOURLY t
+    USING (
+        SELECT 
+            %s AS TIMESTAMP,
+            %s AS TEMPERATURE_C,
+            %s AS HUMIDITY_PCT,
+            %s AS PRECIPITATION_MM,
+            %s AS WIND_SPEED_KMH,
+            %s AS LOCATION
+    ) s
+    ON t.TIMESTAMP = s.TIMESTAMP AND t.LOCATION = s.LOCATION
+    WHEN NOT MATCHED THEN
+        INSERT (TIMESTAMP, TEMPERATURE_C, HUMIDITY_PCT, PRECIPITATION_MM, WIND_SPEED_KMH, LOCATION)
+        VALUES (s.TIMESTAMP, s.TEMPERATURE_C, s.HUMIDITY_PCT, s.PRECIPITATION_MM, s.WIND_SPEED_KMH, s.LOCATION)
     """
     
     rows_inserted = 0
@@ -125,6 +138,7 @@ def load_to_snowflake(**context):
             row['temperature_c'],
             row['humidity_pct'],
             row['precipitation_mm'],
+            row['wind_speed_kmh'],
             row['location']
         ))
         rows_inserted += 1
@@ -141,76 +155,29 @@ def load_to_snowflake(**context):
 
 
 def send_notification(**context):
-    """Send email notification with weather summary"""
-    import pandas as pd
-    import smtplib
-    from email.message import EmailMessage
-    import os
+    """Send email notification with weather summary and charts"""
+    import sys
+    from pathlib import Path
+    
+    # Add project root to Python path
+    project_root = Path(__file__).parent.parent
+    if str(project_root) not in sys.path:
+        sys.path.insert(0, str(project_root))
+    
+    from include.notifications.email_service import EmailService
+    
+    print("🚀 Iniciando envio de notificação com gráficos...")
     
     # Get data from previous tasks
     csv_path = context['ti'].xcom_pull(task_ids='fetch_weather', key='csv_path')
     rows_inserted = context['ti'].xcom_pull(task_ids='load_to_snowflake', key='rows_inserted')
     exec_date = context['ds']
     
-    # Read CSV for summary
-    df = pd.read_csv(csv_path)
+    # Use EmailService class
+    email_service = EmailService()
+    email_service.send_weather_summary(exec_date, csv_path, rows_inserted)
     
-    # Calculate daily summary
-    avg_temp = df['temperature_c'].mean()
-    max_temp = df['temperature_c'].max()
-    min_temp = df['temperature_c'].min()
-    total_precip = df['precipitation_mm'].sum()
-    avg_humidity = df['humidity_pct'].mean()
-    
-    # Create email
-    msg = EmailMessage()
-    msg['Subject'] = f'✓ Taquara Weather Data Loaded - {exec_date}'
-    msg['From'] = os.getenv('SMTP_MAIL_FROM')
-    msg['To'] = os.getenv('MAIL_TO')
-    
-    body = f"""
-    <html>
-    <body style="font-family: Arial, sans-serif;">
-        <h2>🌤️ Weather Data Successfully Loaded</h2>
-        
-        <p><strong>Date:</strong> {exec_date}</p>
-        <p><strong>Location:</strong> Taquara, Rio de Janeiro</p>
-        <p><strong>Records Loaded:</strong> {rows_inserted} hourly records</p>
-        
-        <hr>
-        
-        <h3>📊 Today's Weather Summary</h3>
-        <ul>
-            <li><strong>Average Temperature:</strong> {avg_temp:.1f}°C</li>
-            <li><strong>Min/Max Temperature:</strong> {min_temp:.1f}°C / {max_temp:.1f}°C</li>
-            <li><strong>Total Precipitation:</strong> {total_precip:.1f}mm</li>
-            <li><strong>Average Humidity:</strong> {avg_humidity:.0f}%</li>
-        </ul>
-        
-        <hr>
-        
-        <h3>🔮 Today's Forecast</h3>
-        <p>
-        {'☔ Expect rain today!' if total_precip > 5 else '☀️ Dry day expected.'}
-        Temperature will range between {min_temp:.0f}°C and {max_temp:.0f}°C.
-        </p>
-        
-        <p style="color: #666; font-size: 12px; margin-top: 30px;">
-        Generated by Airflow on {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
-        </p>
-    </body>
-    </html>
-    """
-    
-    msg.set_content(body, subtype='html')
-    
-    # Send email
-    with smtplib.SMTP(os.getenv('SMTP_HOST'), int(os.getenv('SMTP_PORT', 587))) as server:
-        server.starttls()
-        server.login(os.getenv('SMTP_USER'), os.getenv('SMTP_PASSWORD'))
-        server.send_message(msg)
-    
-    print(f"✓ Notification sent to {os.getenv('MAIL_TO')}")
+    print("✓ Email enviado com sucesso!")
 
 
 # Define DAG
@@ -218,7 +185,7 @@ with DAG(
     dag_id='taquara_weather_pipeline',
     default_args=default_args,
     description='Daily weather data pipeline for Taquara, RJ',
-    schedule='0 5 * * *',  # Run daily at 5 AM
+    schedule='0 8 * * *',  # Run daily at 8 AM
     start_date=datetime(2024, 1, 1),
     catchup=False,
     tags=['weather', 'taquara', 'snowflake'],
@@ -231,16 +198,16 @@ with DAG(
     )
     
     # Task 2: Load to Snowflake
-    load_to_snowflake = PythonOperator(
+    load_to_snowflake_task = PythonOperator(
         task_id='load_to_snowflake',
         python_callable=load_to_snowflake,
     )
     
     # Task 3: Send notification
-    send_notification = PythonOperator(
+    send_notification_task = PythonOperator(
         task_id='send_notification',
         python_callable=send_notification,
     )
     
     # Set dependencies
-    fetch_weather >> load_to_snowflake >> send_notification
+    fetch_weather >> load_to_snowflake_task >> send_notification_task
