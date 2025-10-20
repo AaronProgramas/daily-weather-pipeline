@@ -48,6 +48,7 @@ data/
 
 # Environment variables
 .env
+.env.example
 .env.local
 .env.*.local
 *.env
@@ -98,7 +99,6 @@ $RECYCLE.BIN/
 logs/
 
 # Config files with secrets (keep templates)
-!.env.example
 !config/*.example.json
 !config/*airflow_variables.jsonconfig/airflow_variables.json
 simple_auth_manager_passwords.json.generated
