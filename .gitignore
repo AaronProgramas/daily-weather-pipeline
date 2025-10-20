@@ -101,3 +101,4 @@ logs/
 !.env.example
 !config/*.example.json
 !config/*airflow_variables.jsonconfig/airflow_variables.json
+simple_auth_manager_passwords.json.generated

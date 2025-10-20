@@ -66,7 +66,7 @@ An automated daily weather data collection pipeline for Taquara, Rio de Janeiro,
 ```bash
 # Clone the repository
 git clone <your-repo-url>
-cd ANDINAAIRFLOW
+cd AARONAIRFLOW
 
 # Create virtual environment
 python3.11 -m venv venv
@@ -93,7 +93,7 @@ airflow users create \
 ```bash
 # Clone the repository
 git clone <your-repo-url>
-cd ANDINAAIRFLOW
+cd AARONAIRFLOW
 
 # Start services
 docker-compose up -d
@@ -235,7 +235,7 @@ python email_service.py
 ## 📁 Project Structure
 
 ```
-ANDINAAIRFLOW/
+AARONAIRFLOW/
 ├── dags/
 │   └── weather_taquara_dag.py       # Main Airflow DAG
 ├── include/
@@ -363,7 +363,3 @@ This project is licensed under the MIT License - see the LICENSE file for detail
 ## 📧 Contact
 
 For questions or support, please open an issue on GitHub.
-
----
-
-**Made with ❤️ for Taquara, Rio de Janeiro** 🇧🇷
